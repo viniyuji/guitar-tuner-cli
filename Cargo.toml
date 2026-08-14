@@ -1,0 +1,18 @@
+[package]
+name = "tuner"
+version = "0.1.0"
+edition = "2024"
+description = "A real-time chromatic guitar tuner for the terminal"
+license = "MIT"
+
+[dependencies]
+cpal = { version = "0.18.1", optional = true }
+
+[features]
+default = ["audio"]
+audio = ["dep:cpal"]
+
+[[bin]]
+name = "tuner"
+path = "src/main.rs"
+required-features = ["audio"]
