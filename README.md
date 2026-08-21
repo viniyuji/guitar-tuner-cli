@@ -12,10 +12,20 @@ cargo run --release
 ```
 
 Play one note at a time and let it ring. The center of the meter is in tune;
-negative cents are flat and positive cents are sharp. Use `Ctrl-C` to quit.
+negative cents are flat and positive cents are sharp. The detected note is shown
+in large block text and remains on screen during silence, until another note is
+detected. Use `Ctrl-C` to quit.
 
 ```text
- E2    82.31 Hz    -2.1 cents  [----------*----------]  in tune  confidence  98%
+██████████  ██████
+██          ██    ██
+██                ██
+████████      ████
+██          ██
+██          ██
+██████████  ██████████
+  82.31 Hz    -2.1 cents  confidence  98%
+[----------*----------]  in tune
 ```
 
 On Linux, compiling CPAL may require the ALSA development package:

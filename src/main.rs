@@ -12,6 +12,7 @@ use tuner::pitch::{detect_pitch, frequency_to_note};
 const FRAME_SIZE: usize = 4096;
 const HOP_SIZE: usize = 2048;
 const YIN_THRESHOLD: f32 = 0.15;
+const LARGE_NOTE_HEIGHT: usize = 7;
 
 #[derive(Debug)]
 struct Options {
@@ -73,11 +74,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     stream.play()?;
 
     let mut samples = VecDeque::with_capacity(FRAME_SIZE * 2);
+    let mut display = TerminalDisplay::default();
     while let Ok(chunk) = receiver.recv() {
         samples.extend(chunk);
         while samples.len() >= FRAME_SIZE {
             let frame: Vec<f32> = samples.iter().take(FRAME_SIZE).copied().collect();
-            display_pitch(&frame, sample_rate, &options)?;
+            display_pitch(&frame, sample_rate, &options, &mut display)?;
             samples.drain(..HOP_SIZE);
         }
     }
@@ -85,8 +87,41 @@ fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn display_pitch(frame: &[f32], sample_rate: f32, options: &Options) -> io::Result<()> {
-    let output = detect_pitch(
+#[derive(Default)]
+struct TerminalDisplay {
+    rendered_lines: usize,
+}
+
+impl TerminalDisplay {
+    fn draw(&mut self, lines: &[String]) -> io::Result<()> {
+        let stdout = io::stdout();
+        let mut stdout = stdout.lock();
+
+        if self.rendered_lines > 0 {
+            write!(stdout, "\x1b[{}A\r", self.rendered_lines)?;
+        }
+
+        let height = self.rendered_lines.max(lines.len());
+        for index in 0..height {
+            write!(stdout, "\r\x1b[2K")?;
+            if let Some(line) = lines.get(index) {
+                write!(stdout, "{line}")?;
+            }
+            writeln!(stdout)?;
+        }
+        stdout.flush()?;
+        self.rendered_lines = height;
+        Ok(())
+    }
+}
+
+fn display_pitch(
+    frame: &[f32],
+    sample_rate: f32,
+    options: &Options,
+    display: &mut TerminalDisplay,
+) -> io::Result<()> {
+    let Some((pitch, note)) = detect_pitch(
         frame,
         sample_rate,
         options.min_frequency,
@@ -95,31 +130,119 @@ fn display_pitch(frame: &[f32], sample_rate: f32, options: &Options) -> io::Resu
     )
     .and_then(|pitch| {
         frequency_to_note(pitch.frequency, options.concert_a).map(|note| (pitch, note))
-    })
-    .map(|(pitch, note)| {
-        let direction = if note.cents.abs() < 3.0 {
-            "in tune"
-        } else if note.cents < 0.0 {
-            "flat   "
-        } else {
-            "sharp  "
-        };
-        let meter = tuning_meter(note.cents);
-        format!(
-            "{:>2}{}  {:>7.2} Hz  {:+6.1} cents  {}  {}  confidence {:>3.0}%",
-            note.name,
-            note.octave,
-            pitch.frequency,
-            note.cents,
-            meter,
-            direction,
-            pitch.clarity * 100.0,
-        )
-    })
-    .unwrap_or_else(|| "Play a single note…".to_owned());
+    }) else {
+        // Silence or a noisy frame must not erase the last stable reading.
+        return Ok(());
+    };
 
-    print!("\r\x1b[2K{output}");
-    io::stdout().flush()
+    let direction = if note.cents.abs() < 3.0 {
+        "in tune"
+    } else if note.cents < 0.0 {
+        "flat"
+    } else {
+        "sharp"
+    };
+    let mut lines = render_large_note(&format!("{}{}", note.name, note.octave));
+    lines.push(format!(
+        "{:>7.2} Hz  {:+6.1} cents  confidence {:>3.0}%",
+        pitch.frequency,
+        note.cents,
+        pitch.clarity * 100.0,
+    ));
+    lines.push(format!("{}  {direction}", tuning_meter(note.cents)));
+    display.draw(&lines)
+}
+
+fn render_large_note(label: &str) -> Vec<String> {
+    let glyphs: Vec<[&str; LARGE_NOTE_HEIGHT]> = label.chars().map(large_glyph).collect();
+
+    (0..LARGE_NOTE_HEIGHT)
+        .map(|row| {
+            glyphs
+                .iter()
+                .map(|glyph| {
+                    glyph[row]
+                        .chars()
+                        .flat_map(|pixel| {
+                            if pixel == '#' {
+                                ['█', '█']
+                            } else {
+                                [' ', ' ']
+                            }
+                        })
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("  ")
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn large_glyph(character: char) -> [&'static str; LARGE_NOTE_HEIGHT] {
+    match character {
+        'A' => [
+            ".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#",
+        ],
+        'B' => [
+            "####.", "#...#", "#...#", "####.", "#...#", "#...#", "####.",
+        ],
+        'C' => [
+            ".####", "#....", "#....", "#....", "#....", "#....", ".####",
+        ],
+        'D' => [
+            "####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####.",
+        ],
+        'E' => [
+            "#####", "#....", "#....", "####.", "#....", "#....", "#####",
+        ],
+        'F' => [
+            "#####", "#....", "#....", "####.", "#....", "#....", "#....",
+        ],
+        'G' => [
+            ".####", "#....", "#....", "#.###", "#...#", "#...#", ".###.",
+        ],
+        '#' => [
+            ".#.#.", ".#.#.", "#####", ".#.#.", "#####", ".#.#.", ".#.#.",
+        ],
+        '-' => [
+            ".....", ".....", ".....", "#####", ".....", ".....", ".....",
+        ],
+        '0' => [
+            ".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###.",
+        ],
+        '1' => [
+            "..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###.",
+        ],
+        '2' => [
+            ".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####",
+        ],
+        '3' => [
+            "####.", "....#", "....#", ".###.", "....#", "....#", "####.",
+        ],
+        '4' => [
+            "...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#.",
+        ],
+        '5' => [
+            "#####", "#....", "#....", "####.", "....#", "....#", "####.",
+        ],
+        '6' => [
+            ".###.", "#....", "#....", "####.", "#...#", "#...#", ".###.",
+        ],
+        '7' => [
+            "#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#...",
+        ],
+        '8' => [
+            ".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###.",
+        ],
+        '9' => [
+            ".###.", "#...#", "#...#", ".####", "....#", "....#", ".###.",
+        ],
+        _ => [
+            ".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#..",
+        ],
+    }
 }
 
 fn tuning_meter(cents: f32) -> String {
@@ -332,6 +455,27 @@ mod tests {
         assert_eq!(tuning_meter(0.0), "[----------*----------]");
         assert_eq!(tuning_meter(50.0), "[----------|---------^]");
         assert_eq!(tuning_meter(2.9), "[----------*----------]");
+    }
+
+    #[test]
+    fn renders_note_name_and_octave_as_large_text() {
+        let rendered = render_large_note("F#3");
+        assert_eq!(rendered.len(), LARGE_NOTE_HEIGHT);
+        assert!(rendered.iter().all(|line| line.contains('█')));
+        assert!(rendered.iter().map(String::len).max().unwrap() >= 30);
+    }
+
+    #[test]
+    fn silence_keeps_the_previous_display() {
+        let mut display = TerminalDisplay { rendered_lines: 9 };
+        display_pitch(
+            &[0.0; FRAME_SIZE],
+            48_000.0,
+            &options(&[]).unwrap(),
+            &mut display,
+        )
+        .unwrap();
+        assert_eq!(display.rendered_lines, 9);
     }
 
     #[test]
